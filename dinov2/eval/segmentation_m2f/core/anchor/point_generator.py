@@ -47,7 +47,7 @@ class MlvlPointGenerator:
         else:
             return yy.reshape(-1), xx.reshape(-1)
 
-    def grid_priors(self, featmap_sizes, dtype=torch.float32, device="cuda", with_stride=False):
+    def grid_priors(self, featmap_sizes, dtype=torch.float32, device=None, with_stride=False):
         """Generate grid points of multiple feature levels.
 
         Args:
@@ -79,7 +79,7 @@ class MlvlPointGenerator:
             multi_level_priors.append(priors)
         return multi_level_priors
 
-    def single_level_grid_priors(self, featmap_size, level_idx, dtype=torch.float32, device="cuda", with_stride=False):
+    def single_level_grid_priors(self, featmap_size, level_idx, dtype=torch.float32, device=None, with_stride=False):
         """Generate grid Points of a single level.
 
         Note:
@@ -127,7 +127,7 @@ class MlvlPointGenerator:
         all_points = shifts.to(device)
         return all_points
 
-    def valid_flags(self, featmap_sizes, pad_shape, device="cuda"):
+    def valid_flags(self, featmap_sizes, pad_shape, device=None):
         """Generate valid flags of points of multiple feature levels.
 
         Args:
@@ -153,7 +153,7 @@ class MlvlPointGenerator:
             multi_level_flags.append(flags)
         return multi_level_flags
 
-    def single_level_valid_flags(self, featmap_size, valid_size, device="cuda"):
+    def single_level_valid_flags(self, featmap_size, valid_size, device=None):
         """Generate the valid flags of points of a single feature map.
 
         Args:
@@ -179,7 +179,7 @@ class MlvlPointGenerator:
         valid = valid_xx & valid_yy
         return valid
 
-    def sparse_priors(self, prior_idxs, featmap_size, level_idx, dtype=torch.float32, device="cuda"):
+    def sparse_priors(self, prior_idxs, featmap_size, level_idx, dtype=torch.float32, device=None):
         """Generate sparse points according to the ``prior_idxs``.
 
         Args:

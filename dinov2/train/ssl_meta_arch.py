@@ -17,12 +17,15 @@ from dinov2.utils.param_groups import get_params_groups_with_decay, fuse_params_
 from dinov2.fsdp import get_fsdp_wrapper, ShardedGradScaler, get_fsdp_modules, reshard_fsdp_model
 
 from dinov2.models.vision_transformer import BlockChunk
+from dinov2.utils import device as device_utils
 
 
 try:
     from xformers.ops import fmha
+
+    XFORMERS_AVAILABLE = True
 except ImportError:
-    raise AssertionError("xFormers is required for training")
+    XFORMERS_AVAILABLE = False
 
 
 logger = logging.getLogger("dinov2")
@@ -134,15 +137,16 @@ class SSLMetaArch(nn.Module):
         assert n_global_crops == 2
         n_local_crops = self.cfg.crops.local_crops_number
 
-        global_crops = images["collated_global_crops"].cuda(non_blocking=True)
-        local_crops = images["collated_local_crops"].cuda(non_blocking=True)
+        _dev = device_utils.get_device()
+        global_crops = images["collated_global_crops"].to(_dev, non_blocking=True)
+        local_crops = images["collated_local_crops"].to(_dev, non_blocking=True)
 
-        masks = images["collated_masks"].cuda(non_blocking=True)
-        mask_indices_list = images["mask_indices_list"].cuda(non_blocking=True)
-        n_masked_patches_tensor = images["n_masked_patches"].cuda(non_blocking=True)
+        masks = images["collated_masks"].to(_dev, non_blocking=True)
+        mask_indices_list = images["mask_indices_list"].to(_dev, non_blocking=True)
+        n_masked_patches_tensor = images["n_masked_patches"].to(_dev, non_blocking=True)
         n_masked_patches = mask_indices_list.shape[0]
         upperbound = images["upperbound"]
-        masks_weight = images["masks_weight"].cuda(non_blocking=True)
+        masks_weight = images["masks_weight"].to(_dev, non_blocking=True)
 
         n_local_crops_loss_terms = max(n_local_crops * n_global_crops, 1)
         n_global_crops_loss_terms = (n_global_crops - 1) * n_global_crops
@@ -262,8 +266,12 @@ class SSLMetaArch(nn.Module):
                 ]
 
         # 2: run
-        _attn_bias, cat_inputs = fmha.BlockDiagonalMask.from_tensor_list(inputs_for_student_head_list)
-        outputs_list = _attn_bias.split(self.student.dino_head(cat_inputs))
+        if XFORMERS_AVAILABLE:
+            _attn_bias, cat_inputs = fmha.BlockDiagonalMask.from_tensor_list(inputs_for_student_head_list)
+            outputs_list = _attn_bias.split(self.student.dino_head(cat_inputs))
+        else:
+            # Fallback: process each input independently without xFormers
+            outputs_list = [self.student.dino_head(x) for x in inputs_for_student_head_list]
 
         # 3a: local crops cls tokens
         student_local_cls_tokens_after_head = outputs_list.pop(0).squeeze(0)
@@ -347,7 +355,7 @@ class SSLMetaArch(nn.Module):
 
     def fsdp_synchronize_streams(self):
         if self.need_to_synchronize_fsdp_streams:
-            torch.cuda.synchronize()
+            device_utils.synchronize()
             self.student.dino_head._streams = (
                 self.teacher.dino_head._streams
             ) = self.student.backbone._streams = self.teacher.backbone._streams

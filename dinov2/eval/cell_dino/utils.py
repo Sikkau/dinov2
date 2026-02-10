@@ -14,6 +14,7 @@ from dinov2.data import DatasetWithEnumeratedTargets, SamplerType, make_data_loa
 from dinov2.data import NoOpAccumulator, ResultsAccumulator
 import dinov2.distributed as distributed
 from dinov2.logging import MetricLogger
+from dinov2.utils import device as device_utils
 from enum import Enum
 from torch.utils.data import Subset
 from torchvision.datasets.vision import StandardTransform
@@ -145,13 +146,14 @@ def extract_features_cell_dino(
 
 @torch.inference_mode()
 def extract_features_with_dataloader_cell_dino(model, data_loader, sample_count, gather_on_cpu=False, avgpool=False):
-    gather_device = torch.device("cpu") if gather_on_cpu else torch.device("cuda")
+    gather_device = torch.device("cpu") if gather_on_cpu else device_utils.get_device()
     metric_logger = MetricLogger(delimiter="  ")
     features, all_labels = None, None
     for samples, (index, labels_rank) in metric_logger.log_every(data_loader, 10):
-        samples = samples.cuda(non_blocking=True)
-        labels_rank = labels_rank.cuda(non_blocking=True)
-        index = index.cuda(non_blocking=True)
+        _dev = device_utils.get_device()
+        samples = samples.to(_dev, non_blocking=True)
+        labels_rank = labels_rank.to(_dev, non_blocking=True)
+        index = index.to(_dev, non_blocking=True)
         feat = model(samples)
         if isinstance(samples, list) or isinstance(feat, tuple):
             features_rank = create_linear_input(feat, avgpool=avgpool)

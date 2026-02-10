@@ -12,6 +12,8 @@ from typing import Dict, List
 import torch
 import torch.distributed as dist
 
+from dinov2.utils import device as device_utils
+
 _LOCAL_RANK = -1
 _LOCAL_WORLD_SIZE = -1
 
@@ -172,7 +174,7 @@ class _TorchDistributedEnvironment:
             collected_env_vars = ", ".join(env_vars.keys())
             raise RuntimeError(f"Partially set environment: {collected_env_vars}")
 
-        if torch.cuda.device_count() > 0:
+        if device_utils.device_count() > 0:
             return self._set_from_local()
 
         raise RuntimeError("Can't initialize PyTorch distributed environment")
@@ -236,14 +238,25 @@ class _TorchDistributedEnvironment:
         return self
 
 
-def enable(*, set_cuda_current_device: bool = True, overwrite: bool = False, allow_nccl_timeout: bool = False):
+def enable(
+    *,
+    set_cuda_current_device: bool = True,
+    set_current_device: bool = None,
+    overwrite: bool = False,
+    allow_nccl_timeout: bool = False,
+):
     """Enable distributed mode
 
     Args:
-        set_cuda_current_device: If True, call torch.cuda.set_device() to set the
-            current PyTorch CUDA device to the one matching the local rank.
+        set_cuda_current_device: Deprecated alias for *set_current_device*.
+        set_current_device: If True, set the current accelerator device to the
+            one matching the local rank (works for both CUDA and NPU).
         overwrite: If True, overwrites already set variables. Else fails.
     """
+
+    # Backward compatibility: accept either name
+    if set_current_device is None:
+        set_current_device = set_cuda_current_device
 
     global _LOCAL_RANK, _LOCAL_WORLD_SIZE
     if _LOCAL_RANK >= 0 or _LOCAL_WORLD_SIZE >= 0:
@@ -251,17 +264,18 @@ def enable(*, set_cuda_current_device: bool = True, overwrite: bool = False, all
     torch_env = _TorchDistributedEnvironment()
     torch_env.export(overwrite=overwrite)
 
-    if set_cuda_current_device:
-        torch.cuda.set_device(torch_env.local_rank)
+    if set_current_device:
+        device_utils.set_device(torch_env.local_rank)
 
+    backend = device_utils.get_dist_backend()
     if allow_nccl_timeout:
-        # This allows to use torch distributed timeout in a NCCL backend
-        key, value = "NCCL_ASYNC_ERROR_HANDLING", "1"
-        if not overwrite:
-            _check_env_variable(key, value)
-        os.environ[key] = value
+        if backend == "nccl":
+            key, value = "NCCL_ASYNC_ERROR_HANDLING", "1"
+            if not overwrite:
+                _check_env_variable(key, value)
+            os.environ[key] = value
 
-    dist.init_process_group(backend="nccl")
+    dist.init_process_group(backend=backend)
     dist.barrier()
 
     # Finalize setup

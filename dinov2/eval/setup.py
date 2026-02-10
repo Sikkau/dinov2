@@ -7,11 +7,11 @@ import argparse
 from typing import Any, List, Optional, Tuple
 
 import torch
-import torch.backends.cudnn as cudnn
 
 from dinov2.models import build_model_from_cfg
 from dinov2.utils.config import setup
 import dinov2.utils.utils as dinov2_utils
+from dinov2.utils import device as device_utils
 
 
 def get_args_parser(
@@ -63,12 +63,13 @@ def build_model_for_eval(config, pretrained_weights):
     model, _ = build_model_from_cfg(config, only_teacher=True)
     dinov2_utils.load_pretrained_weights(model, pretrained_weights, "teacher")
     model.eval()
-    model.cuda()
+    model.to(device_utils.get_device())
     return model
 
 
 def setup_and_build_model(args) -> Tuple[Any, torch.dtype]:
-    cudnn.benchmark = True
+    if device_utils.is_cuda():
+        torch.backends.cudnn.benchmark = True
     config = setup(args)
     model = build_model_for_eval(config, args.pretrained_weights)
     autocast_dtype = get_autocast_dtype(config)

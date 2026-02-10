@@ -38,6 +38,7 @@ from dinov2.eval.cell_dino.utils import (
 )
 from dinov2.eval.utils import ModelWithIntermediateLayers
 from dinov2.logging import MetricLogger
+from dinov2.utils import device as device_utils
 from dinov2.utils.checkpoint import build_periodic_checkpointer, resume_or_load
 
 logger = logging.getLogger("dinov2")
@@ -355,7 +356,7 @@ def setup_linear_classifiers(
                         bag_of_channels=bag_of_channels,
                         leave_one_out=leave_one_out,
                     )
-                    linear_classifier = linear_classifier.cuda()
+                    linear_classifier = linear_classifier.to(device_utils.get_device())
                     linear_classifiers_dict[
                         f"classifier_{n}_blocks_avgpool_{avgpool}_lr_{lr:.5f}_wd_{wd:.2E}".replace(".", "_")
                     ] = linear_classifier
@@ -458,7 +459,7 @@ class Evaluator:
             self.data_loader,
             postprocessors,
             metrics,
-            torch.cuda.current_device(),
+            device_utils.current_device(),
             accumulate_results=accumulate_results,
             leave_one_out=self.config["leave_one_out"],
             test_mode=test_mode,
@@ -657,7 +658,7 @@ def train_linear_classifiers(
     if train_config["leave_one_out"]:
         assert sample_output is not None, "sample_output should be passed as argument when using leave_one_out."
     else:
-        sample_output = feature_model(train_dataset[0][0].unsqueeze(0).cuda())
+        sample_output = feature_model(train_dataset[0][0].unsqueeze(0).to(device_utils.get_device()))
 
     (
         linear_classifiers,
@@ -700,8 +701,8 @@ def train_linear_classifiers(
         max_iter,
         start_iter,
     ):
-        data = data.cuda(non_blocking=True)
-        labels = labels.cuda(non_blocking=True)
+        data = data.to(device_utils.get_device(), non_blocking=True)
+        labels = labels.to(device_utils.get_device(), non_blocking=True)
 
         if not train_config["leave_one_out"]:
             in_classifier = feature_model(data)
@@ -722,7 +723,7 @@ def train_linear_classifiers(
         scheduler.step()
 
         if iteration % 10 == 0:
-            torch.cuda.synchronize()
+            device_utils.synchronize()
             metric_logger.update(loss=loss.item())
             metric_logger.update(lr=optimizer.param_groups[0]["lr"])
 
@@ -813,12 +814,12 @@ def eval_linear_with_model(
     n_last_blocks_list = [n_last_blocks]
     n_last_blocks = max(n_last_blocks_list)
     dataset_use_cache = True
-    autocast_ctx = partial(torch.cuda.amp.autocast, enabled=True, dtype=autocast_dtype)
+    autocast_ctx = partial(device_utils.amp_autocast, enabled=True, dtype=autocast_dtype)
     feature_model = ModelWithIntermediateLayers(model, n_last_blocks, autocast_ctx)
 
     if bag_of_channels:
         sample = train_dataset[0][0].unsqueeze(0)
-        sample_output = feature_model(sample.cuda())
+        sample_output = feature_model(sample.to(device_utils.get_device()))
 
     if leave_one_out:
         loo_dict = {}

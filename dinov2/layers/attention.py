@@ -14,6 +14,8 @@ import warnings
 import torch
 from torch import nn, Tensor
 
+from dinov2.utils import device as device_utils
+
 
 logger = logging.getLogger("dinov2")
 
@@ -31,6 +33,17 @@ try:
 except ImportError:
     XFORMERS_AVAILABLE = False
     warnings.warn("xFormers is not available (Attention)")
+
+# Detect NPU FlashAttention (torch_npu.npu_fusion_attention)
+_NPU_FA_AVAILABLE = False
+if device_utils.is_npu() and os.environ.get("NPU_FA_DISABLE") is None:
+    try:
+        from torch_npu import npu_fusion_attention  # noqa: F401
+
+        _NPU_FA_AVAILABLE = True
+        warnings.warn("NPU FlashAttention (npu_fusion_attention) is available")
+    except ImportError:
+        pass
 
 
 class Attention(nn.Module):
@@ -68,13 +81,32 @@ class Attention(nn.Module):
 
     def forward(self, x: Tensor, is_causal: bool = False) -> Tensor:
         B, N, C = x.shape
-        qkv = self.qkv(x).reshape(B, N, 3, self.num_heads, C // self.num_heads)
+        head_dim = C // self.num_heads
+        qkv = self.qkv(x).reshape(B, N, 3, self.num_heads, head_dim)
         q, k, v = torch.unbind(qkv, 2)
-        q, k, v = [t.transpose(1, 2) for t in [q, k, v]]
-        x = nn.functional.scaled_dot_product_attention(
-            q, k, v, attn_mask=None, dropout_p=self.attn_drop if self.training else 0, is_causal=is_causal
-        )
-        x = x.transpose(1, 2).contiguous().view(B, N, C)
+
+        if _NPU_FA_AVAILABLE and x.dtype in (torch.float16, torch.bfloat16):
+            # NPU FlashAttention: expects (B, N, num_heads, head_dim)
+            # npu_fusion_attention returns (attn_output, softmax_reserved, ...)
+            scale = head_dim**-0.5
+            atten_mask = None
+            # npu_fusion_attention input_layout "BNSD": (B, N, S, D) where S=num_heads, D=head_dim
+            attn_out = npu_fusion_attention(
+                q, k, v,
+                self.num_heads,
+                "BNSD",
+                atten_mask=atten_mask,
+                scale=scale,
+                keep_prob=1.0 - (self.attn_drop if self.training else 0.0),
+            )[0]
+            x = attn_out.reshape(B, N, C)
+        else:
+            q, k, v = [t.transpose(1, 2) for t in [q, k, v]]
+            x = nn.functional.scaled_dot_product_attention(
+                q, k, v, attn_mask=None, dropout_p=self.attn_drop if self.training else 0, is_causal=is_causal
+            )
+            x = x.transpose(1, 2).contiguous().view(B, N, C)
+
         x = self.proj_drop(self.proj(x))
         return x
 
@@ -82,8 +114,6 @@ class Attention(nn.Module):
 class MemEffAttention(Attention):
     def forward(self, x: Tensor, attn_bias=None) -> Tensor:
         if not XFORMERS_AVAILABLE:
-            if attn_bias is not None:
-                raise AssertionError("xFormers is required for using nested tensors")
             return super().forward(x)
 
         B, N, C = x.shape

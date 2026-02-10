@@ -13,7 +13,6 @@ from typing import List, Optional, Any
 import numpy as np
 
 import torch
-import torch.backends.cudnn as cudnn
 import pandas as pd
 from sklearn.metrics import f1_score
 
@@ -37,6 +36,7 @@ from dinov2.eval.cell_dino.utils import (
     KnnModule,
 )
 from dinov2.eval.knn import DictKeysModule
+from dinov2.utils import device as device_utils
 from torch.utils.data import Subset as SubsetEx
 from torch.utils.data import ConcatDataset as ConcatDatasetEx
 
@@ -204,7 +204,7 @@ def eval_knn_with_leave_one_out(
 
     metric_collection = build_metric(metric_type, num_classes=3)
 
-    device = torch.cuda.current_device()
+    device = device_utils.current_device()
     partial_knn_module = partial(KnnModule, T=temperature, device=device, num_classes=num_classes)
 
     logger.info("Reading the leave-one-out label metadata.")
@@ -305,7 +305,7 @@ def eval_knn_with_model(
     bag_of_channels=False,
     avgpool=False,
 ):
-    autocast_ctx = partial(torch.cuda.amp.autocast, enabled=True, dtype=autocast_dtype)
+    autocast_ctx = partial(device_utils.amp_autocast, enabled=True, dtype=autocast_dtype)
     if bag_of_channels:
         model = BagOfChannelsModelWithNormalize(model, autocast_ctx, avgpool)
     else:
@@ -315,7 +315,8 @@ def eval_knn_with_model(
     else:
         leave_one_out = True
 
-    cudnn.benchmark = True
+    if device_utils.is_cuda():
+        torch.backends.cudnn.benchmark = True
     transform = make_classification_eval_cell_transform(
         normalization_type=NormalizationType.SELF_NORM_CENTER_CROP, resize_size=resize_size, crop_size=crop_size
     )
@@ -324,7 +325,7 @@ def eval_knn_with_model(
     results_dict = {}
     test_dataset = make_dataset(dataset_str=val_dataset_str, transform=transform)
 
-    with torch.cuda.amp.autocast(dtype=autocast_dtype):
+    with device_utils.amp_autocast(dtype=autocast_dtype):
         if leave_one_out:
             results_dict_knn = eval_knn_with_leave_one_out(
                 model=model,
@@ -411,7 +412,7 @@ def eval_knn(
     )
     metric_collection = build_metric(metric_type, num_classes=num_classes)
 
-    device = torch.cuda.current_device()
+    device = device_utils.current_device()
     partial_knn_module = partial(
         KnnModule,
         T=temperature,

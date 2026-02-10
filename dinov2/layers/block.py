@@ -208,13 +208,40 @@ def add_residual(x, brange, residual, residual_scale_factor, scaling_vector=None
         residual = residual.flatten(1)
         x_plus_residual = torch.index_add(x_flat, 0, brange, residual.to(dtype=x.dtype), alpha=residual_scale_factor)
     else:
-        x_plus_residual = scaled_index_add(
-            x, brange, residual.to(dtype=x.dtype), scaling=scaling_vector, alpha=residual_scale_factor
-        )
+        if XFORMERS_AVAILABLE:
+            x_plus_residual = scaled_index_add(
+                x, brange, residual.to(dtype=x.dtype), scaling=scaling_vector, alpha=residual_scale_factor
+            )
+        else:
+            # Fallback without xFormers scaled_index_add
+            x_flat = x.flatten(1)
+            residual_scaled = (residual.to(dtype=x.dtype) * scaling_vector).flatten(1)
+            x_plus_residual = torch.index_add(
+                x_flat, 0, brange, residual_scaled, alpha=residual_scale_factor
+            ).view_as(x)
     return x_plus_residual
 
 
 attn_bias_cache: Dict[Tuple, Any] = {}
+
+
+class _SimpleAttnBias:
+    """Lightweight stand-in for ``fmha.BlockDiagonalMask`` when xFormers is unavailable."""
+
+    def __init__(self, batch_sizes, seqlens):
+        self._batch_sizes = batch_sizes
+        self._seqlens = seqlens
+
+    def split(self, x):
+        """Split a (1, N, D) concatenated tensor back into per-block tensors."""
+        # x shape: (1, total_tokens, D)
+        pieces = []
+        offset = 0
+        for bs, sl in zip(self._batch_sizes, self._seqlens):
+            n_tokens = bs * sl
+            pieces.append(x[:, offset : offset + n_tokens, :].reshape(bs, sl, x.shape[-1]))
+            offset += n_tokens
+        return pieces
 
 
 def get_attn_bias_and_cat(x_list, branges=None):
@@ -228,12 +255,22 @@ def get_attn_bias_and_cat(x_list, branges=None):
         for b, x in zip(batch_sizes, x_list):
             for _ in range(b):
                 seqlens.append(x.shape[1])
-        attn_bias = fmha.BlockDiagonalMask.from_seqlens(seqlens)
-        attn_bias._batch_sizes = batch_sizes
+        if XFORMERS_AVAILABLE:
+            attn_bias = fmha.BlockDiagonalMask.from_seqlens(seqlens)
+            attn_bias._batch_sizes = batch_sizes
+        else:
+            per_block_seqlens = [x.shape[1] for x in x_list]
+            attn_bias = _SimpleAttnBias(batch_sizes, per_block_seqlens)
         attn_bias_cache[all_shapes] = attn_bias
 
     if branges is not None:
-        cat_tensors = index_select_cat([x.flatten(1) for x in x_list], branges).view(1, -1, x_list[0].shape[-1])
+        if XFORMERS_AVAILABLE:
+            cat_tensors = index_select_cat([x.flatten(1) for x in x_list], branges).view(1, -1, x_list[0].shape[-1])
+        else:
+            # Fallback: manual index_select and cat
+            selected = [x.flatten(1)[br] for x, br in zip(x_list, branges)]
+            cat_tensors = torch.cat(selected, dim=0).unsqueeze(0)
+            cat_tensors = cat_tensors.view(1, -1, x_list[0].shape[-1])
     else:
         tensors_bs1 = tuple(x.reshape([1, -1, *x.shape[2:]]) for x in x_list)
         cat_tensors = torch.cat(tensors_bs1, dim=1)
@@ -310,7 +347,8 @@ class NestedTensorBlock(Block):
             return super().forward(x_or_x_list)
         elif isinstance(x_or_x_list, list):
             if not XFORMERS_AVAILABLE:
-                raise AssertionError("xFormers is required for using nested tensors")
+                # Fallback: process each tensor independently through the parent Block
+                return [super(NestedTensorBlock, self).forward(x) for x in x_or_x_list]
             return self.forward_nested(x_or_x_list)
         else:
             raise AssertionError

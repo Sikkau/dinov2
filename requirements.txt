@@ -1,11 +1,14 @@
---extra-index-url https://download.pytorch.org/whl/cu117
-torch==2.0.0
-torchvision==0.15.0
+torch>=2.0.0
+torchvision>=0.15.0
 omegaconf
 torchmetrics==0.10.3
 fvcore
 iopath
-xformers==0.0.18
 submitit
---extra-index-url https://pypi.nvidia.com
-cuml-cu11
+
+# Optional dependencies (CUDA)
+# xformers>=0.0.18   # pip install xformers  (CUDA only)
+# cuml-cu11          # pip install cuml-cu11  (CUDA only)
+
+# Optional dependencies (Ascend NPU)
+# torch_npu          # Install the version matching your CANN toolkit

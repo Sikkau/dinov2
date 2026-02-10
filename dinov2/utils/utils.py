@@ -13,6 +13,8 @@ import numpy as np
 import torch
 from torch import nn
 
+from dinov2.utils import device as device_utils
+
 
 logger = logging.getLogger("dinov2")
 
@@ -38,7 +40,7 @@ def fix_random_seeds(seed=31):
     Fix random seeds.
     """
     torch.manual_seed(seed)
-    torch.cuda.manual_seed_all(seed)
+    device_utils.manual_seed_all(seed)
     np.random.seed(seed)
     random.seed(seed)
 

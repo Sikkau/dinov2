@@ -10,9 +10,14 @@ import sys
 import time
 from typing import List, Optional
 
-from cuml.linear_model import LogisticRegression
+try:
+    from cuml.linear_model import LogisticRegression
+
+    _HAS_CUML = True
+except ImportError:
+    _HAS_CUML = False
+
 import torch
-import torch.backends.cudnn as cudnn
 import torch.distributed
 from torch import nn
 from torch.utils.data import TensorDataset
@@ -26,6 +31,7 @@ from dinov2.eval.setup import get_args_parser as get_setup_args_parser
 from dinov2.eval.setup import setup_and_build_model
 from dinov2.eval.utils import evaluate, extract_features
 from dinov2.utils.dtype import as_torch_dtype
+from dinov2.utils import device as device_utils
 
 
 logger = logging.getLogger("dinov2")
@@ -106,6 +112,29 @@ def get_args_parser(
     return parser
 
 
+def _make_estimator(C, max_iter):
+    if _HAS_CUML:
+        return LogisticRegression(
+            penalty="l2",
+            C=C,
+            max_iter=max_iter,
+            output_type="numpy",
+            tol=1e-12,
+            linesearch_max_iter=50,
+        )
+    else:
+        from sklearn.linear_model import LogisticRegression as SklearnLR
+
+        return SklearnLR(
+            penalty="l2",
+            C=C,
+            max_iter=max_iter,
+            tol=1e-12,
+            solver="lbfgs",
+            multi_class="multinomial",
+        )
+
+
 class LogRegModule(nn.Module):
     def __init__(
         self,
@@ -117,30 +146,26 @@ class LogRegModule(nn.Module):
         super().__init__()
         self.dtype = dtype
         self.device = device
-        self.estimator = LogisticRegression(
-            penalty="l2",
-            C=C,
-            max_iter=max_iter,
-            output_type="numpy",
-            tol=1e-12,
-            linesearch_max_iter=50,
-        )
+        self.estimator = _make_estimator(C, max_iter)
+
+    def _to_numpy_if_needed(self, t):
+        """Convert tensor to numpy when using CPU device or sklearn fallback."""
+        if self.device == _CPU_DEVICE or not _HAS_CUML:
+            return t.cpu().numpy() if t.is_cuda or (hasattr(t, "is_npu") and t.is_npu) else t.numpy()
+        return t
 
     def forward(self, samples, targets):
         samples_device = samples.device
         samples = samples.to(dtype=self.dtype, device=self.device)
-        if self.device == _CPU_DEVICE:
-            samples = samples.numpy()
+        samples = self._to_numpy_if_needed(samples)
         probas = self.estimator.predict_proba(samples)
         return {"preds": torch.from_numpy(probas).to(samples_device), "target": targets}
 
     def fit(self, train_features, train_labels):
         train_features = train_features.to(dtype=self.dtype, device=self.device)
         train_labels = train_labels.to(dtype=self.dtype, device=self.device)
-        if self.device == _CPU_DEVICE:
-            # both cuML and sklearn only work with numpy arrays on CPU
-            train_features = train_features.numpy()
-            train_labels = train_labels.numpy()
+        train_features = self._to_numpy_if_needed(train_features)
+        train_labels = self._to_numpy_if_needed(train_labels)
         self.estimator.fit(train_features, train_labels)
 
 
@@ -236,7 +261,7 @@ def sweep_C_values(
             logreg_model=logreg_models_gathered[C],
             logreg_metric=metric_tracker,
             test_data_loader=test_data_loader,
-            device=torch.cuda.current_device(),
+            device=device_utils.current_device(),
         )
         logger.info(f"Trained for C = {C:.5f}, accuracies = {evals}")
 
@@ -307,7 +332,7 @@ def eval_log_regression(
     # release the model - free GPU memory
     del model
     gc.collect()
-    torch.cuda.empty_cache()
+    device_utils.empty_cache()
     finetune_data_loader = torch.utils.data.DataLoader(
         TensorDataset(finetune_features, finetune_labels),
         batch_size=batch_size,
@@ -319,7 +344,7 @@ def eval_log_regression(
     else:
         num_classes = train_labels.max() + 1
 
-    logger.info("Using cuML for logistic regression")
+    logger.info("Using {} for logistic regression".format("cuML" if _HAS_CUML else "sklearn"))
 
     best_stats, best_C = sweep_C_values(
         train_features=train_features,
@@ -346,7 +371,7 @@ def eval_log_regression(
         train_labels=train_labels,
         logreg_metric=logreg_metric.clone(),
         test_data_loader=val_data_loader,
-        eval_device=torch.cuda.current_device(),
+        eval_device=device_utils.current_device(),
         train_dtype=train_dtype,
         train_features_device=train_features_device,
     )
@@ -371,7 +396,8 @@ def eval_log_regression_with_model(
     train_features_device=_CPU_DEVICE,
     max_train_iters=DEFAULT_MAX_ITER,
 ):
-    cudnn.benchmark = True
+    if device_utils.is_cuda():
+        torch.backends.cudnn.benchmark = True
 
     transform = make_classification_eval_transform(resize_size=224)
     target_transform = None
@@ -385,7 +411,7 @@ def eval_log_regression_with_model(
     else:
         finetune_dataset = None
 
-    with torch.cuda.amp.autocast(dtype=autocast_dtype):
+    with device_utils.amp_autocast(dtype=autocast_dtype):
         results_dict_logreg = eval_log_regression(
             model=model,
             train_dataset=train_dataset,

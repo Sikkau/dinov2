@@ -21,9 +21,11 @@ from dinov2.utils.config import setup
 from dinov2.utils.utils import CosineScheduler
 
 from dinov2.train.ssl_meta_arch import SSLMetaArch
+from dinov2.utils import device as device_utils
 
 
-torch.backends.cuda.matmul.allow_tf32 = True  # PyTorch 1.12 sets this to False by default
+if device_utils.is_cuda():
+    torch.backends.cuda.matmul.allow_tf32 = True  # PyTorch 1.12 sets this to False by default
 logger = logging.getLogger("dinov2")
 
 
@@ -295,7 +297,7 @@ def do_train(cfg, model, resume=False):
 
         if cfg.evaluation.eval_period_iterations > 0 and (iteration + 1) % cfg.evaluation.eval_period_iterations == 0:
             do_test(cfg, model, f"training_{iteration}")
-            torch.cuda.synchronize()
+            device_utils.synchronize()
         periodic_checkpointer.step(iteration)
 
         iteration = iteration + 1
@@ -306,7 +308,7 @@ def do_train(cfg, model, resume=False):
 def main(args):
     cfg = setup(args)
 
-    model = SSLMetaArch(cfg).to(torch.device("cuda"))
+    model = SSLMetaArch(cfg).to(device_utils.get_device())
     model.prepare_for_distributed_training()
 
     logger.info("Model:\n{}".format(model))

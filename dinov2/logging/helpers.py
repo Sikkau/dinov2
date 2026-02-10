@@ -12,6 +12,7 @@ import time
 import torch
 
 import dinov2.distributed as distributed
+from dinov2.utils import device as device_utils
 
 
 logger = logging.getLogger("dinov2")
@@ -85,7 +86,7 @@ class MetricLogger(object):
             "time: {time}",
             "data: {data}",
         ]
-        if torch.cuda.is_available():
+        if device_utils.is_available():
             log_list += ["max mem: {memory:.0f}"]
 
         log_msg = self.delimiter.join(log_list)
@@ -98,7 +99,7 @@ class MetricLogger(object):
                 self.dump_in_output_file(iteration=i, iter_time=iter_time.avg, data_time=data_time.avg)
                 eta_seconds = iter_time.global_avg * (n_iterations - i)
                 eta_string = str(datetime.timedelta(seconds=int(eta_seconds)))
-                if torch.cuda.is_available():
+                if device_utils.is_available():
                     logger.info(
                         log_msg.format(
                             i,
@@ -107,7 +108,7 @@ class MetricLogger(object):
                             meters=str(self),
                             time=str(iter_time),
                             data=str(data_time),
-                            memory=torch.cuda.max_memory_allocated() / MB,
+                            memory=device_utils.max_memory_allocated() / MB,
                         )
                     )
                 else:
@@ -155,7 +156,7 @@ class SmoothedValue:
         """
         if not distributed.is_enabled():
             return
-        t = torch.tensor([self.count, self.total], dtype=torch.float64, device="cuda")
+        t = torch.tensor([self.count, self.total], dtype=torch.float64, device=device_utils.get_device())
         torch.distributed.barrier()
         torch.distributed.all_reduce(t)
         t = t.tolist()

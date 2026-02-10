@@ -10,7 +10,10 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from torch.autograd import Function
-from torch.cuda.amp import custom_fwd
+try:
+    from torch.amp import custom_fwd  # PyTorch >= 2.4
+except ImportError:
+    from torch.cuda.amp import custom_fwd
 from torch.nn.init import constant_, xavier_uniform_
 
 
